@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ASCII Cube Music Visualizer</title>
+<style>
+body {
+  background: #000;
+  color: #0f0;
+  font-family: monospace;
+  white-space: pre;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  margin: 0;
+}
+#ascii {
+  line-height: 1em;
+  font-size: 12px;
+  text-shadow: 0 0 6px #0f0;
+}
+#controls {
+  position: fixed;
+  top: 10px;
+  display: flex;
+  gap: 10px;
+  color: #0f0;
+  font-size: 14px;
+}
+button, input {
+  background: #111;
+  border: 1px solid #0f0;
+  color: #0f0;
+  padding: 4px 8px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+button:hover { background: #0f0; color: #000; }
+</style>
+</head>
+<body>
+<div id="controls">
+  <input type="file" id="audioFile" accept="audio/*">
+  <button id="micBtn">🎤 Mic</button>
+</div>
+<pre id="ascii">Loading...</pre>
+<script>
+const cols = 80, rows = 40;
+const asciiEl = document.getElementById('ascii');
+const zDist = 6;
+let t = 0, lastFrame = 0;
+const fps = 30, interval = 1000 / fps;
+
+// cube points
+const cube = [
+  [-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],
+  [-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]
+];
+const edges = [
+  [0,1],[1,2],[2,3],[3,0],
+  [4,5],[5,6],[6,7],[7,4],
+  [0,4],[1,5],[2,6],[3,7]
+];
+
+let audioCtx, analyser, dataArray, sourceNode;
+let intensity = 1.0;
+
+function project([x,y,z]) {
+  const factor = zDist / (z + zDist + 3);
+  return [
+    Math.floor(cols/2 + x * factor * cols/4),
+    Math.floor(rows/2 + y * factor * rows/4)
+  ];
+}
+
+function rotate([x,y,z], a, b, c) {
+  const sinA=Math.sin(a), cosA=Math.cos(a);
+  const sinB=Math.sin(b), cosB=Math.cos(b);
+  const sinC=Math.sin(c), cosC=Math.cos(c);
+  const nx = cosB*cosC*x + (cosB*sinC*sinA - sinB*cosA)*y + (cosB*sinC*cosA + sinB*sinA)*z;
+  const ny = sinB*cosC*x + (sinB*sinC*sinA + cosB*cosA)*y + (sinB*sinC*cosA - cosB*sinA)*z;
+  const nz = -sinC*x + cosC*sinA*y + cosC*cosA*z;
+  return [nx, ny, nz];
+}
+
+function drawLine(buffer, x0, y0, x1, y1, char='#') {
+  const dx=Math.abs(x1-x0), dy=Math.abs(y1-y0);
+  const sx=x0<x1?1:-1, sy=y0<y1?1:-1;
+  let err=dx-dy;
+  while(true){
+    if(x0>=0 && x0<cols && y0>=0 && y0<rows)
+      buffer[y0*cols+x0]=char;
+    if(x0===x1 && y0===y1) break;
+    const e2=2*err;
+    if(e2>-dy){err-=dy;x0+=sx;}
+    if(e2<dx){err+=dx;y0+=sy;}
+  }
+}
+
+function render(now){
+  if(now-lastFrame<interval){requestAnimationFrame(render);return;}
+  lastFrame=now; t+=0.02;
+  const a=t*0.8, b=t*0.6, c=t*0.4;
+
+  // get audio energy
+  if(analyser && dataArray){
+    analyser.getByteFrequencyData(dataArray);
+    const avg = dataArray.reduce((a,b)=>a+b,0)/dataArray.length;
+    intensity = 1 + avg/256; // scale cube size
+    asciiEl.style.color = `hsl(${(avg*2)%360},100%,60%)`; // color shift
+  }
+
+  const scale = 1 * intensity;
+  const points = cube.map(p=>{
+    const rotated=rotate(p.map(v=>v*scale),a,b,c);
+    return project(rotated);
+  });
+
+  const buffer = Array(cols*rows).fill(' ');
+  for(const [i,j] of edges){
+    const [x0,y0]=points[i];
+    const [x1,y1]=points[j];
+    drawLine(buffer,x0,y0,x1,y1,'#');
+  }
+
+  let out='';
+  for(let y=0;y<rows;y++)
+    out+=buffer.slice(y*cols,(y+1)*cols).join('')+'\n';
+  asciiEl.textContent=out;
+
+  requestAnimationFrame(render);
+}
+
+// 🎵 Audio setup
+function setupAudio(file){
+  if(audioCtx) audioCtx.close();
+  audioCtx=new AudioContext();
+  analyser=audioCtx.createAnalyser();
+  analyser.fftSize=256;
+  const bufferLength=analyser.frequencyBinCount;
+  dataArray=new Uint8Array(bufferLength);
+
+  const src=document.createElement('audio');
+  src.src=URL.createObjectURL(file);
+  src.crossOrigin="anonymous";
+  src.loop=true;
+  src.play();
+
+  sourceNode=audioCtx.createMediaElementSource(src);
+  sourceNode.connect(analyser);
+  analyser.connect(audioCtx.destination);
+}
+
+function setupMic(){
+  if(audioCtx) audioCtx.close();
+  audioCtx=new AudioContext();
+  analyser=audioCtx.createAnalyser();
+  analyser.fftSize=256;
+  dataArray=new Uint8Array(analyser.frequencyBinCount);
+
+  navigator.mediaDevices.getUserMedia({audio:true}).then(stream=>{
+    const micSrc=audioCtx.createMediaStreamSource(stream);
+    micSrc.connect(analyser);
+  });
+}
+
+document.getElementById('audioFile').addEventListener('change',e=>{
+  const file=e.target.files[0];
+  if(file){ setupAudio(file); audioCtx.resume(); }
+});
+document.getElementById('micBtn').addEventListener('click',()=>{
+  setupMic(); audioCtx.resume();
+});
+
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
